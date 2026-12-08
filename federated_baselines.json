@@ -1,0 +1,46 @@
+{
+  "role": "paper protocol configuration reference",
+  "methods": {
+    "fedavger": {
+      "display": "FedAvg-ER",
+      "lr": 0.003,
+      "local_epochs": 2,
+      "train_batch": 128,
+      "weight_decay": 0.0001,
+      "mechanism": "SourceBalanced50 replay, CE, sample-count FedAvg"
+    },
+    "fedclass": {
+      "display": "FedCLASS A0",
+      "lr": 0.01,
+      "local_epochs": 5,
+      "train_batch": 64,
+      "weight_decay": 1e-05,
+      "alpha": 5.0,
+      "temperature_old": 5.0,
+      "temperature_new": 3.0,
+      "mechanism": "FedCLASS official loss, task-entry teacher and class-balanced replay"
+    },
+    "refed_cb": {
+      "display": "Re-Fed-CB",
+      "lr": 0.003,
+      "local_epochs": 2,
+      "train_batch": 128,
+      "weight_decay": 0.0001,
+      "pim_lambda": 0.5,
+      "pim_epochs": 40,
+      "pim_lr": 0.01,
+      "mechanism": "class quotas, within-class PIM importance and Re-Fed proximal objective"
+    },
+    "fedprok_er_cb": {
+      "display": "FedProK-ER-CB",
+      "lr": 0.001,
+      "local_epochs": 2,
+      "train_batch": 128,
+      "weight_decay": 0.0001,
+      "prototype_beta": 0.5,
+      "mechanism": "class-balanced raw replay, TCN feature translation and prototype fusion"
+    }
+  },
+  "native_runtime_contract": "sources/federated_baselines/native/EXPERIMENT_CONTRACT.json",
+  "evaluation_batch": "consult native per-scenario contract; do not assume shared value"
+}
