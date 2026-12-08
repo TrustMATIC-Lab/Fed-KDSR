@@ -1,42 +1,95 @@
-# Dataset preparation
+# Evaluation and checkpoints
 
-The paper uses the Paderborn University (PU) and HUST bearing datasets. Download the raw data directly from their providers and follow their terms:
+## Checkpoint loading
 
-- [Paderborn University Bearing DataCenter](https://mb.uni-paderborn.de/en/kat/research/bearing-datacenter): CC BY-NC 4.0; cite the data source and respect its noncommercial terms.
-- [HUST bearing, Mendeley Data](https://data.mendeley.com/datasets/cbv7jyx4p9/1): CC BY 4.0. HUST is Hanoi University of Science and Technology.
-
-No raw signals are distributed in this repository. Model window length is 4,096 samples. Paths below are examples; put new cache and audit outputs in an independent location.
-
-## PU H1 profile and normalized cache
-
-`pu_h1/H1_MODERATE80_metadata.zip` contains the six frozen metadata files required by the native training and cache-builder inputs. It does not include raw vibration signals. `pu_h1/profile_manifest.json` records exact member and archive SHA-256 values. Extract to a *new* directory:
+`load_checkpoint.py` reads original trusted terminal checkpoints for the main method, both ablations, four federated comparisons and two local baselines. It identifies the method-specific model field and checks that required local paths or four client models are present. This is an inspection/load interface: it does not by itself reconstruct a model or evaluate signals. The `load_native` function returns `(original_checkpoint, model_field_name)` so that native model builders can consume method-specific state.
 
 ```bash
-python3 data_preparation/pu_h1/extract_metadata.py --output-parent /data/fed_kdsr/pu_profile
+python3 evaluation/load_checkpoint.py --checkpoint /path/to/checkpoint.pt \
+  --method main --scenario hust_scheme1 --trust-checkpoint
 ```
 
-The result is `/data/fed_kdsr/pu_profile/H1_MODERATE80`. Obtain the PU MAT files and arrange them below a raw root matching the manifest's `relative_path` entries; for example `K001/N15_M07_F10_K001_1.mat`. The program verifies all required paths and the frozen metadata before building. The native reader accesses the `Y[6].Data` vibration channel.
+Native checkpoints are pickle-based; use only checkpoints from trusted sources. Keep the full original checkpoint if you require resume or recorded task state. The main method needs its public state and its own client-local paths; local ER/LwF need all four independent client models. Different methods use different keys, so do not load a checkpoint into a backbone without its corresponding method builder.
 
-The native cache recovery implementation is retained unmodified from the frozen P1-D5 implementation. Install NumPy, pandas, SciPy and, for MAT v7.3, h5py. Reserve at least 2.3 GiB. Run preflight and build:
+## Local-only ER/LwF terminal evaluation
+
+`evaluate_local.py` reconstructs the four local models and calls the native common-cohort evaluator. It accepts `--inspect-only` for metadata without signal access. Example for a PU ER checkpoint:
 
 ```bash
-python3 data_preparation/pu_h1/rebuild_cache.py --mode preflight \
+python3 evaluation/evaluate_local.py --method er --scenario pu_standard_cil5 --seed 42 \
+  --checkpoint /path/to/checkpoint.pt --trust-checkpoint \
   --profile-dir /data/fed_kdsr/pu_profile/H1_MODERATE80 \
-  --raw-root /data/PUFull \
-  --cache-root /data/fed_kdsr/pu_cache \
-  --audit-root /data/fed_kdsr/pu_cache_audit
-
-python3 data_preparation/pu_h1/rebuild_cache.py --mode build \
-  --profile-dir /data/fed_kdsr/pu_profile/H1_MODERATE80 \
-  --raw-root /data/PUFull \
-  --cache-root /data/fed_kdsr/pu_cache \
-  --audit-root /data/fed_kdsr/pu_cache_audit
+  --cache-path /data/fed_kdsr/pu_cache/5a3734d529e69334/development/windows_float32.dat \
+  --work-dir /data/fed_kdsr/local_er_eval_work \
+  --output /data/fed_kdsr/local_er_eval.json --device cuda
 ```
 
-Preflight checks required files; build recomputes the T0 training-only normalization statistics from raw records, verifies them against the frozen reference and uses the frozen mean/std to write the cache. A successful build reports `H1_CACHE_REBUILT_AND_SHA256_MATCHED`. The cache is `/data/fed_kdsr/pu_cache/5a3734d529e69334/development/windows_float32.dat`, with shape `[113756,4096]`, 1,863,778,304 bytes, and SHA-256 `becf07f49dc79465561d704ffb29f83d414c769cf9261f3744213bcb99d426f1`. Pass that file and profile to the experiment runner. Data construction is separate from training and does not require PyTorch or CUDA.
+Use `--method lwf` for LwF; HUST scenarios require `--hust-data-root` instead of PU paths. Use a new work directory and output filename for each evaluation. Evaluation requires the data and model dependencies described in the main README.
 
-`python3 data_preparation/pu_h1/selftest.py` exercises the native reader and cache logic with synthetic MAT signals only; it does not read the PU dataset.
+## Metrics
 
-## HUST
+`metrics.py` computes BA, Macro-F1, minimum recall and accuracy from a long-form pooled confusion CSV with columns `true,pred,count`. Supply all active class names explicitly:
 
-Download and extract the provider's MAT files and pass their containing root as `--hust-data-root`. The original loader searches recursively by MAT basename and rejects duplicates. The paper's frozen partition files are in `sources/fed_kdsr/native/hust_mother/frozen/scheme1_partition.csv` and `scheme2_partition.csv`. Strict normalization uses only 2,400 T0 qualification-training windows. Native workers generate their own HUST cache under the chosen output root; run the worker preflight for structural and partition checks before training.
+```bash
+python3 evaluation/metrics.py --confusion confusion.csv --classes 0 1 2 3 4 5
+```
+
+Its `forgetting(matrix)` function computes final-stage average forgetting from a triangular task BA matrix in fractions. `summarize.py` computes mean and sample SD from seed 42/43/44 values. Apply these utilities to the native outputs with their original evaluation scope: in particular, average the four local-model metrics as the native local evaluator does rather than pool their confusion counts.
+
+```bash
+python3 evaluation/test_metrics.py
+python3 evaluation/test_summarize.py
+```
+
+## Coverage
+
+Checkpoint structure inspection has been exercised against the 108 recovered terminal files; this did not run inference. Portable signal evaluation is provided for local ER/LwF, PU/HUST Fed-KDSR/ablations, and four federated baselines. The native method packages also retain original evaluation and collection code. Historical-stage models, where not present, cannot be inferred from a final state alone; recorded task matrices support numerical analysis of the original curves.
+
+## HUST Fed-KDSR and ablation final evaluation
+
+`evaluate_hust_fed_kdsr.py` restores the original TCN public model, each client-local path, all four Private adapters and owner routes, then invokes the native HUST owned-validation function for both public-plus-local and personalized readouts. It uses the fixed HUST data preparation adapter and requires a new work directory and output path.
+
+```bash
+python3 evaluation/evaluate_hust_fed_kdsr.py \
+  --scenario hust_scheme1 --variant main --seed 42 \
+  --checkpoint /path/to/resume_state.pt --trust-checkpoint \
+  --hust-data-root /data/HUST \
+  --work-dir /data/fed_kdsr/eval_hust_main_42_work \
+  --output /data/fed_kdsr/eval_hust_main_42.json --device cuda
+```
+
+Use `--variant herding` or `--variant no_stable` with the corresponding checkpoint. The original release, scenario, seed, optimizer and variant are checked against the stored version. The loader and both readouts have been exercised with recovered checkpoint states and synthetic signals; no real-signal evaluation was executed while organizing this repository. PU Fed-KDSR and four federated comparison evaluators are documented below.
+
+
+## PU Fed-KDSR and ablations final evaluation
+
+`evaluate_pu_fed_kdsr.py` reconstructs the shared TCN, cosine classifier, four local residual states and Private adapters. It produces the owner-routed shared and personalized final validation metrics.
+
+```bash
+python3 evaluation/evaluate_pu_fed_kdsr.py \
+  --scenario pu_standard_cil5 --variant main --seed 42 \
+  --checkpoint /path/to/s4_progress.pt --trust-checkpoint \
+  --profile-dir /data/fed_kdsr/pu_profile/H1_MODERATE80 \
+  --cache-path /data/fed_kdsr/pu_cache/5a3734d529e69334/development/windows_float32.dat \
+  --work-dir /data/fed_kdsr/eval_pu_main_work \
+  --output /data/fed_kdsr/eval_pu_main.json --device cuda
+```
+
+The PU model restoration and both readouts for three variants were checked using the original seed42 checkpoint states and synthetic signals. This is not a real-signal metric reproduction.
+
+## Federated comparison final evaluation
+
+`evaluate_federated_baseline.py` restores the comparator model and evaluates its global model on the prepared common validation cohort. Specify a method from `fedavger`, `fedclass`, `refed_cb`, or `fedprok_er_cb`.
+
+```bash
+python3 evaluation/evaluate_federated_baseline.py \
+  --method fedclass --scenario pu_standard_cil5 --seed 42 \
+  --checkpoint /path/to/checkpoint.pt --trust-checkpoint \
+  --profile-dir /data/fed_kdsr/pu_profile/H1_MODERATE80 \
+  --cache-path /data/fed_kdsr/pu_cache/5a3734d529e69334/development/windows_float32.dat \
+  --work-dir /data/fed_kdsr/eval_fedclass_work \
+  --output /data/fed_kdsr/eval_fedclass.json --device cuda
+```
+
+HUST scenarios require `--hust-data-root` rather than PU inputs. All four baseline model architectures were checked against both PU and HUST scenario checkpoints for seed42; PU forward passes were exercised using synthetic signals. The new evaluation adapters have not been checked against paper results on real signals. Confirm cohort identity and compare output to original endpoint records before relying on a new evaluation.
+
